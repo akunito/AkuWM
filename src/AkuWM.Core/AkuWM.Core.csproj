@@ -18,7 +18,7 @@
   <ItemGroup>
     <!-- Only for the one-time import of the GlazeWM config (section 6 of the
          plan). AkuWM's own configuration is JSON. -->
-    <PackageReference Include="YamlDotNet" Version="16.2.1" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
 </Project>
