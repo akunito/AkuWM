@@ -154,8 +154,10 @@ public class CompatHardeningTests
             new CommandRouter(new ConfigCommands(paths), new DoctorCommand(paths, () => true)), name);
         server.Start(instances: 1);
 
+        // Start returns before the listener has created the pipe (see
+        // PipeTests.IsRunningTellsTheTwoApart): 2 s timed out on a loaded runner.
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
-        await client.ConnectAsync(2000);
+        await client.ConnectAsync((int)Eventually.Deadline.TotalMilliseconds);
         byte[] flood = Encoding.UTF8.GetBytes(new string('a', PipeServer.MaxLineBytes + 4096));
 
         // Hung up on, with nothing answered: either the write is refused
@@ -175,7 +177,9 @@ public class CompatHardeningTests
 
         Assert.Equal(0, read);
 
-        // And the server is still there for the next client.
-        Assert.True(new PipeClient(name).Send("version").Success);
+        // And the server is still there for the next client, once its one
+        // listener has made a new instance -- on the pool, like the first.
+        CommandResponse next = new PipeClient(name).Send("version", (int)Eventually.Deadline.TotalMilliseconds);
+        Assert.True(next.Success, next.Error);
     }
 }

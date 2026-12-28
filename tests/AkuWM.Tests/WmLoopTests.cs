@@ -78,15 +78,20 @@ public class WmLoopTests
     public async Task An_idle_loop_still_says_it_is_alive()
     {
         int beats = 0;
-        await using var loop = new WmLoop(beat: () => beats++, beatEvery: TimeSpan.FromMilliseconds(20));
+        await using var loop = new WmLoop(beat: () => Interlocked.Increment(ref beats), beatEvery: TimeSpan.FromMilliseconds(20));
         loop.Start();
 
         // No work at all, which is what a desk nobody is touching looks like.
         // The first version of this loop went silent here, and the watchdog
-        // killed a healthy daemon ten seconds after it started.
-        await Task.Delay(200);
-
-        Assert.True(beats > 3, $"an idle loop beat {beats} times in 200 ms");
+        // killed a healthy daemon ten seconds after it started. Waited for,
+        // not slept on: a loaded Windows runner gave the loop thread 1-3
+        // beats in a fixed 200 ms (CI 2026-09-30); a loop that went silent
+        // never gets past the first beat at all. 2.5 s, not the usual
+        // deadline: four beats at 20 ms take 80 ms, and a loop that ignored
+        // beatEvery and fell back to its 1 s default needs 3 s.
+        Assert.True(
+            await Eventually.Holds(() => Volatile.Read(ref beats) > 3, TimeSpan.FromSeconds(2.5)),
+            $"an idle loop beat {Volatile.Read(ref beats)} times in 2.5 s");
     }
 
     [Fact]
@@ -94,18 +99,34 @@ public class WmLoopTests
     {
         int beats = 0;
         var wedged = new ManualResetEventSlim(false);
-        await using var loop = new WmLoop(beat: () => beats++, beatEvery: TimeSpan.FromMilliseconds(20));
+        var inside = new ManualResetEventSlim(false);
+        await using var loop = new WmLoop(beat: () => Interlocked.Increment(ref beats), beatEvery: TimeSpan.FromMilliseconds(20));
         loop.Start();
 
-        _ = loop.Post("a piece of work that never returns", () => wedged.Wait(TimeSpan.FromSeconds(5)));
-        await Task.Delay(100);
-        int duringTheStall = beats;
-        await Task.Delay(200);
+        _ = loop.Post("a piece of work that never returns", () =>
+        {
+            inside.Set();
+            wedged.Wait(TimeSpan.FromSeconds(30));
+        });
 
-        // This is the silence the watchdog is listening for; the idle case
-        // above must not look like it.
-        Assert.Equal(duringTheStall, beats);
-        wedged.Set();
+        // Counted from the moment the loop is inside the work, not after a
+        // fixed 100 ms: on a loaded runner the loop may not have picked it up
+        // yet, and the beat it gives on taking it looked like a beat during
+        // the stall.
+        try
+        {
+            Assert.True(await Eventually.Holds(() => inside.IsSet), "the loop never started the work");
+            int duringTheStall = Volatile.Read(ref beats);
+            await Task.Delay(200);
+
+            // This is the silence the watchdog is listening for; the idle case
+            // above must not look like it.
+            Assert.Equal(duringTheStall, Volatile.Read(ref beats));
+        }
+        finally
+        {
+            wedged.Set();
+        }
     }
 
     [Fact]
@@ -149,16 +170,16 @@ public class WmLoopTests
             beatEvery: TimeSpan.FromMilliseconds(20),
             onBatchEnd: () =>
             {
-                if (++calls == 1)
+                if (Interlocked.Increment(ref calls) == 1)
                 {
                     throw new InvalidOperationException("a bad rectangle");
                 }
             });
         loop.Start();
 
-        await Task.Delay(150);
-
-        Assert.True(calls > 1, "the loop stopped after the first failure");
+        // Waited for rather than slept on (150 ms was not always one pass on
+        // a loaded runner); a loop that stopped never gets a second call.
+        Assert.True(await Eventually.Holds(() => Volatile.Read(ref calls) > 1), "the loop stopped after the first failure");
     }
 
     [Fact]

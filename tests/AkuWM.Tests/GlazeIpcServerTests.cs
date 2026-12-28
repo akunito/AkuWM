@@ -312,13 +312,22 @@ public class GlazeIpcServerTests
         await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var stop = new CancellationTokenSource();
+        long published = 0;
 
         Task publishing = Task.Run(async () =>
         {
             while (!stop.IsCancellationRequested)
             {
                 await server.Publish("workspace_activated", new JsonObject { ["n"] = 1 });
+
+                // With nobody subscribed to it Publish completes synchronously,
+                // so this is a spin; letting go now and then keeps it from
+                // starving the rest of the suite for as long as the twenty take.
+                if ((Interlocked.Increment(ref published) & 63) == 0)
+                {
+                    await Task.Delay(1);
+                }
             }
         });
 
@@ -327,19 +336,37 @@ public class GlazeIpcServerTests
         // silently dropped. Subscribed to an event that is NOT being fired:
         // this client reads only its replies, and a client that lets events
         // pile up unread is dropped now, by design.
+        //
+        // All twenty, with the publisher running for as long as they take.
+        // The loop used to end when a 2 s timer did, and on a loaded runner
+        // -- the publisher spinning on a core of its own -- forty round trips
+        // did not fit: "Expected 20, actual 1" was the timer, not a drop
+        // (CI 2026-09-30 to 2026-10-02). Each Ask has its own deadline.
+        Assert.True(await Eventually.Holds(() => Interlocked.Read(ref published) > 0), "the publisher never ran");
         int answered = 0;
-        for (int i = 0; i < 20 && !stop.IsCancellationRequested; i++)
+        long before = Interlocked.Read(ref published);
+        try
         {
-            if ((await Ask(client, "sub -e focus_changed")).Contains("\"success\":true", StringComparison.Ordinal))
+            for (int i = 0; i < 20; i++)
             {
-                answered++;
+                if ((await Ask(client, "sub -e focus_changed")).Contains("\"success\":true", StringComparison.Ordinal))
+                {
+                    answered++;
+                }
+
+                await Ask(client, "unsub");
             }
 
-            await Ask(client, "unsub");
+            // Publishing all along, and still at the end, so every one of them raced it.
+            Assert.True(Interlocked.Read(ref published) > before, "nothing was published while subscribing");
+            Assert.False(publishing.IsCompleted, $"the publisher stopped early: {publishing.Exception}");
+        }
+        finally
+        {
+            stop.Cancel();
+            await publishing.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        stop.Cancel();
-        await publishing;
         Assert.Equal(20, answered);
     }
 

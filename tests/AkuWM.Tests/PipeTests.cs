@@ -84,7 +84,11 @@ public class PipeTests
         await using var server = new PipeServer(Router(dir), name);
         server.Start(instances: 1);
 
-        Assert.True(new PipeClient(name).IsRunning(2000));
+        // Start returns before its listener has created the pipe: that runs on
+        // the pool, and on a loaded runner it did not within 2 s (CI
+        // 2026-10-01 and 10-02, both OSes). Connect waits for the pipe to
+        // appear, so a long timeout costs nothing when the server is up.
+        Assert.True(new PipeClient(name).IsRunning((int)Eventually.Deadline.TotalMilliseconds));
     }
 
     [Fact]
