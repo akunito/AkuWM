@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
@@ -13,27 +12,15 @@ namespace AkuWM.Tests;
 /// WebSocket client -- which is the only way to know the handshake, written by
 /// hand here, is one a client will accept.
 /// </summary>
-[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use")
+[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use"). Not enough on its own: anything on the machine can still take the port, see LoopbackServer
 public class GlazeIpcServerTests
 {
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     [Fact]
     public async Task A_port_that_is_taken_is_waited_out_rather_than_given_up_on()
     {
-        int port = FreePort();
-
         // Somebody else has it: the sockets of a window manager that died keep
         // the endpoint reserved for minutes after its process is gone.
-        var squatter = new TcpListener(IPAddress.Loopback, port);
-        squatter.Start();
+        TcpListener squatter = LoopbackServer.Squat(out int port);
 
         await using var server = new GlazeIpcServer(
             port, _ => ExecResult.Ok(data: new JsonObject { ["ran"] = true }));
@@ -83,10 +70,8 @@ public class GlazeIpcServerTests
         // the same-origin policy, so any page in any browser can open this
         // socket. `shell-exec` on it meant one text frame from a web page
         // could start any program on the desk -- and AkuWM runs with uiAccess.
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(
-            port, _ => ExecResult.Ok(data: new JsonObject { ["ran"] = true }));
-        Assert.True(server.Start());
+        await using var server = LoopbackServer.Start(
+            _ => ExecResult.Ok(data: new JsonObject { ["ran"] = true }), out int port);
 
         using ClientWebSocket client = await Connect(port);
 
@@ -110,10 +95,8 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task The_bar_socket_still_does_everything_a_bar_needs()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(
-            port, request => ExecResult.Ok(data: new JsonObject { ["asked"] = request }));
-        Assert.True(server.Start());
+        await using var server = LoopbackServer.Start(
+            request => ExecResult.Ok(data: new JsonObject { ["asked"] = request }), out int port);
 
         using ClientWebSocket client = await Connect(port);
 
@@ -146,11 +129,8 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task A_client_connects_and_gets_an_answer_in_the_envelope()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(
-            port, request => ExecResult.Ok(data: new JsonObject { ["asked"] = request }));
-
-        Assert.True(server.Start());
+        await using var server = LoopbackServer.Start(
+            request => ExecResult.Ok(data: new JsonObject { ["asked"] = request }), out int port);
 
         using ClientWebSocket client = await Connect(port);
         string reply = await Ask(client, "query windows");
@@ -167,9 +147,7 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task A_refusal_keeps_the_connection_open()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Fail("unrecognized subcommand 'x'"));
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Fail("unrecognized subcommand 'x'"), out int port);
 
         using ClientWebSocket client = await Connect(port);
 
@@ -191,9 +169,7 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task A_subscriber_is_told_when_something_happens()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
         JsonNode subscription = JsonNode.Parse(await Ask(client, "sub -e workspace_activated"))!;
@@ -217,9 +193,7 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task An_event_nobody_asked_for_is_not_sent()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
         await Ask(client, "sub -e workspace_activated");
@@ -236,9 +210,7 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task Unsubscribing_stops_the_events()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
         await Ask(client, "sub -e all");
@@ -254,10 +226,8 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task Two_clients_are_served_at_once()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, request => ExecResult.Ok(
-            data: new JsonObject { ["asked"] = request }));
-        server.Start();
+        await using var server = LoopbackServer.Start(request => ExecResult.Ok(
+            data: new JsonObject { ["asked"] = request }), out int port);
 
         // The bar holds a connection open for hours while scripts open one per
         // command; if the second had to wait for the first, every gesture on
@@ -273,10 +243,8 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task A_request_split_across_frames_is_put_back_together()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, request => ExecResult.Ok(
-            data: new JsonObject { ["length"] = request.Length }));
-        server.Start();
+        await using var server = LoopbackServer.Start(request => ExecResult.Ok(
+            data: new JsonObject { ["length"] = request.Length }), out int port);
 
         using ClientWebSocket client = await Connect(port);
 
@@ -302,9 +270,7 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task A_client_that_goes_away_mid_sentence_does_not_take_the_server_with_it()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         var rude = new ClientWebSocket();
         await rude.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), CancellationToken.None);
@@ -323,11 +289,9 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task A_command_that_throws_is_answered_not_hung_up_on()
     {
-        int port = FreePort();
         int asked = 0;
-        await using var server = new GlazeIpcServer(port, _ =>
-            ++asked == 1 ? throw new InvalidOperationException("a bad rectangle") : ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ =>
+            ++asked == 1 ? throw new InvalidOperationException("a bad rectangle") : ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
 
@@ -345,9 +309,7 @@ public class GlazeIpcServerTests
     [Fact]
     public async Task Subscribing_while_events_are_firing_does_not_drop_them()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -382,11 +344,33 @@ public class GlazeIpcServerTests
     }
 
     [Fact]
+    public async Task A_test_server_whose_port_was_taken_in_between_starts_on_another()
+    {
+        // The race LoopbackServer exists for, forced: the first pick is a port
+        // somebody else holds by the time Start runs.
+        TcpListener holder = LoopbackServer.Squat(out int taken);
+        try
+        {
+            int picks = 0;
+            await using GlazeIpcServer server = LoopbackServer.Start(
+                _ => ExecResult.Ok(), out int port, null, () => ++picks == 1 ? taken : LoopbackServer.FreePort());
+
+            Assert.Equal(2, picks);
+            Assert.NotEqual(taken, port);
+
+            using ClientWebSocket client = await Connect(port);
+            Assert.Contains("client_response", await Ask(client, "query windows"));
+        }
+        finally
+        {
+            holder.Stop();
+        }
+    }
+
+    [Fact]
     public async Task A_port_that_is_already_taken_is_reported_rather_than_thrown()
     {
-        int port = FreePort();
-        var holder = new TcpListener(IPAddress.Loopback, port);
-        holder.Start();
+        TcpListener holder = LoopbackServer.Squat(out int port);
 
         try
         {

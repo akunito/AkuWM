@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -14,7 +12,7 @@ namespace AkuWM.Tests;
 /// read from Zebar's source. A change that stops answering one of them fails
 /// here, on Linux, instead of on the desk.
 /// </summary>
-[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use")
+[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use"). Not enough on its own: anything on the machine can still take the port, see LoopbackServer
 public class ZebarCaptureTests
 {
     private readonly DeskFixture _fixture = new();
@@ -26,15 +24,6 @@ public class ZebarCaptureTests
         [.. Fixture.Read(Fixture.ZebarRequests)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(line => !line.StartsWith('#'))];
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
 
     [Fact]
     public void The_capture_is_the_whole_of_what_the_bar_asks_for()
@@ -60,9 +49,7 @@ public class ZebarCaptureTests
         _fixture.Open(1, process: "zen", title: "a tab", className: "MozillaWindowClass");
         _fixture.Turn();
 
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _executor.Ask);
-        Assert.True(server.Start());
+        await using var server = LoopbackServer.Start(_executor.Ask, out int port);
 
         using var client = new ClientWebSocket();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));

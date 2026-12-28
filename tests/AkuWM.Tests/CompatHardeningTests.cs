@@ -16,18 +16,9 @@ namespace AkuWM.Tests;
 /// The bar's socket and the pipe against a client that is hostile, or merely
 /// broken (security audit 2026-09-22).
 /// </summary>
-[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use")
+[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use"). Not enough on its own: anything on the machine can still take the port, see LoopbackServer
 public class CompatHardeningTests
 {
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     private static async Task<ClientWebSocket> Connect(int port)
     {
         var client = new ClientWebSocket();
@@ -60,9 +51,7 @@ public class CompatHardeningTests
     [Fact]
     public async Task A_web_page_from_the_internet_is_refused_at_the_handshake()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using var raw = new TcpClient();
         await raw.ConnectAsync(IPAddress.Loopback, port);
@@ -83,9 +72,7 @@ public class CompatHardeningTests
     [Fact]
     public async Task A_client_that_stops_reading_does_not_stop_the_others()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket stalled = await Connect(port);
         using ClientWebSocket healthy = await Connect(port);
@@ -129,9 +116,7 @@ public class CompatHardeningTests
     [Fact]
     public async Task A_message_too_big_to_be_a_request_closes_the_connection()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
         byte[] huge = Encoding.UTF8.GetBytes("query " + new string('x', 70 * 1024));
@@ -148,9 +133,7 @@ public class CompatHardeningTests
     [Fact]
     public async Task A_connection_cannot_subscribe_without_end()
     {
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        server.Start();
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using ClientWebSocket client = await Connect(port);
         for (int i = 0; i < 16; i++)

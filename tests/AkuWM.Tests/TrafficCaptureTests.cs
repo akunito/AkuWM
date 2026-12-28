@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -13,7 +11,7 @@ namespace AkuWM.Tests;
 /// The capture that turns what the bar asks for into a file the tests can
 /// replay.
 /// </summary>
-[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use")
+[Collection("LoopbackPorts")] // each probes a free port and binds it a moment later: in parallel two classes got the same one (CI 2026-10-02, "Address already in use"). Not enough on its own: anything on the machine can still take the port, see LoopbackServer
 public class TrafficCaptureTests : IDisposable
 {
     private readonly string _dir = Path.Combine(
@@ -32,15 +30,6 @@ public class TrafficCaptureTests : IDisposable
         }
 
         GC.SuppressFinalize(this);
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private static JsonObject[] Read(string file) =>
@@ -96,16 +85,13 @@ public class TrafficCaptureTests : IDisposable
     [Fact]
     public async Task It_records_both_sides_of_a_real_conversation_and_the_events()
     {
-        int port = FreePort();
         string file = File("live.jsonl");
 
         TrafficCapture? capture = TrafficCapture.Open(file);
-        await using (var server = new GlazeIpcServer(
-            port, request => ExecResult.Ok(data: new JsonObject { ["asked"] = request })))
+        Assert.NotNull(capture);
+        await using (GlazeIpcServer server = LoopbackServer.Start(
+            request => ExecResult.Ok(data: new JsonObject { ["asked"] = request }), out int port, capture.Watch))
         {
-            capture!.Watch(server);
-            Assert.True(server.Start());
-
             using var client = new ClientWebSocket();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), deadline.Token);
@@ -121,7 +107,7 @@ public class TrafficCaptureTests : IDisposable
             await client.ReceiveAsync(buffer, deadline.Token);
         }
 
-        capture!.Dispose();
+        capture.Dispose();
 
         string[] text = [.. Read(file).Select(l => (string)l["text"]!)];
         Assert.Contains(text, t => t == "sub -e workspace_activated");
@@ -136,9 +122,7 @@ public class TrafficCaptureTests : IDisposable
         // `application_exiting` is the one: the bar polls nothing, so a bar
         // left holding a dead socket would show the last workspace AkuWM ever
         // had until somebody restarted it.
-        int port = FreePort();
-        await using var server = new GlazeIpcServer(port, _ => ExecResult.Ok());
-        Assert.True(server.Start());
+        await using var server = LoopbackServer.Start(_ => ExecResult.Ok(), out int port);
 
         using var client = new ClientWebSocket();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
