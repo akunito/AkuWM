@@ -16,8 +16,8 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
@@ -52,7 +52,7 @@ jobs:
           sha256sum "akuwm-${GITHUB_REF_NAME}-win-x64.zip" > "akuwm-${GITHUB_REF_NAME}-win-x64.zip.sha256"
 
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             akuwm-*-win-x64.zip
